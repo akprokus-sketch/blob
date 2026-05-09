@@ -1,0 +1,622 @@
+import { useState, useEffect } from "react";
+
+const SPORTS = [
+  { id: "football", label: "⚽ Football", teams: ["Real Madrid", "FC Barcelone", "PSG", "Manchester City", "Bayern Munich", "Liverpool", "Juventus", "AC Milan", "Chelsea", "Arsenal", "Dortmund", "Ajax", "Porto", "Atletico Madrid", "Inter Milan"] },
+  { id: "basketball", label: "🏀 Basketball", teams: ["Lakers", "Warriors", "Bulls", "Celtics", "Heat", "Nets", "Bucks", "Suns", "Nuggets", "76ers"] },
+  { id: "tennis", label: "🎾 Tennis", teams: ["Djokovic", "Alcaraz", "Sinner", "Medvedev", "Zverev", "Nadal", "Federer", "Murray", "Tsitsipas", "Rublev"] },
+  { id: "rugby", label: "🏉 Rugby", teams: ["All Blacks", "France XV", "Springboks", "Wallabies", "England", "Ireland", "Wales", "Écosse", "Italie", "Argentine"] },
+];
+
+const COMPETITIONS = {
+  football: ["Ligue des Champions", "Liga", "Ligue 1", "Premier League", "Serie A", "Bundesliga", "Coupe du Monde"],
+  basketball: ["NBA", "Playoffs NBA", "EuroLeague", "Coupe du Monde FIBA"],
+  tennis: ["Roland-Garros", "Wimbledon", "US Open", "Open d'Australie", "Masters"],
+  rugby: ["Coupe du Monde", "Six Nations", "The Rugby Championship", "Pro14"],
+};
+
+const VENUES = ["Stade de France", "Wembley", "Santiago Bernabéu", "Camp Nou", "Parc des Princes", "Allianz Arena", "Signal Iduna Park", "San Siro", "Madison Square Garden", "O2 Arena"];
+
+export default function MatchPredictor() {
+  const [sport, setSport] = useState("football");
+  const [teamA, setTeamA] = useState("");
+  const [teamB, setTeamB] = useState("");
+  const [competition, setCompetition] = useState("");
+  const [venue, setVenue] = useState("");
+  const [date, setDate] = useState("");
+  const [notes, setNotes] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState(null);
+  const [animIn, setAnimIn] = useState(false);
+  const [step, setStep] = useState(0);
+  const [searchedQueries, setSearchedQueries] = useState([]);
+
+  useEffect(() => {
+    setTeamA("");
+    setTeamB("");
+    setCompetition("");
+  }, [sport]);
+
+  useEffect(() => {
+    if (result) {
+      setTimeout(() => setAnimIn(true), 50);
+    } else {
+      setAnimIn(false);
+    }
+  }, [result]);
+
+  const currentSport = SPORTS.find(s => s.id === sport);
+
+  const handlePredict = async () => {
+    if (!teamA || !teamB || teamA === teamB) return;
+    setLoading(true);
+    setResult(null);
+    setAnimIn(false);
+    setStep(0);
+    setSearchedQueries([]);
+
+    // Multi-turn agentic loop with web search
+    const systemPrompt = `Tu es un expert analyste sportif. Tu DOIS d'abord effectuer des recherches web pour collecter des données réelles et actuelles sur les deux équipes/joueurs avant de formuler ta prédiction. Recherche : forme récente, résultats des derniers matchs, blessures, statistiques head-to-head, classements actuels, actualités récentes. Après tes recherches, génère ta prédiction en JSON pur uniquement (sans backticks ni texte autour).`;
+
+    const userPrompt = `Recherche des informations actuelles sur internet puis génère une prédiction pour ce match :
+
+Match : ${teamA} vs ${teamB}
+Sport : ${sport}
+Compétition : ${competition || "Non précisée"}
+Lieu : ${venue || "Non précisé"}
+Date : ${date || "Non précisée"}
+Notes additionnelles : ${notes || "Aucune"}
+
+Étapes obligatoires :
+1. Recherche la forme récente de ${teamA} (5 derniers matchs, blessures, classement)
+2. Recherche la forme récente de ${teamB} (5 derniers matchs, blessures, classement)
+3. Recherche l'historique des confrontations directes entre les deux
+4. Recherche les actualités récentes liées à ce match si disponibles
+
+Après tes recherches, réponds UNIQUEMENT avec ce JSON :
+{
+  "scoreA": <entier 0-5>,
+  "scoreB": <entier 0-5>,
+  "winner": "<${teamA}|${teamB}|Nul>",
+  "confidence": <entier 55-95>,
+  "form": {
+    "teamA": "<résumé forme réelle trouvée en ligne>",
+    "teamB": "<résumé forme réelle trouvée en ligne>"
+  },
+  "keyFactors": ["<facteur réel 1>", "<facteur réel 2>", "<facteur réel 3>"],
+  "probabilities": {
+    "win_a": <entier %>,
+    "draw": <entier %>,
+    "win_b": <entier %>
+  },
+  "analysis": "<Analyse tactique basée sur les données réelles trouvées>",
+  "mvp": "<Joueur/facteur clé à surveiller>",
+  "sources": ["<source1>", "<source2>"]
+}`;
+
+    const tools = [{ type: "web_search_20250305", name: "web_search" }];
+    let messages = [{ role: "user", content: userPrompt }];
+    const foundQueries = [];
+
+    try {
+      let finalText = null;
+      let iterations = 0;
+      const maxIterations = 8;
+
+      while (!finalText && iterations < maxIterations) {
+        iterations++;
+
+        // Update loading step based on iteration
+        setStep(Math.min(iterations - 1, 3));
+
+        const response = await fetch("https://api.anthropic.com/v1/messages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            model: "claude-sonnet-4-20250514",
+            max_tokens: 4000,
+            system: systemPrompt,
+            tools,
+            messages,
+          }),
+        });
+
+        const data = await response.json();
+        if (data.error) throw new Error(data.error.message);
+
+        const assistantContent = data.content || [];
+
+        // Collect search queries used
+        for (const block of assistantContent) {
+          if (block.type === "tool_use" && block.name === "web_search") {
+            const q = block.input?.query;
+            if (q) foundQueries.push(q);
+            setSearchedQueries([...foundQueries]);
+          }
+        }
+
+        // Check stop reason
+        if (data.stop_reason === "end_turn") {
+          // Extract final text
+          const textBlocks = assistantContent.filter(b => b.type === "text");
+          finalText = textBlocks.map(b => b.text).join("").trim();
+          break;
+        }
+
+        if (data.stop_reason === "tool_use") {
+          // Add assistant message and tool results
+          messages = [...messages, { role: "assistant", content: assistantContent }];
+
+          // Build tool results
+          const toolResults = assistantContent
+            .filter(b => b.type === "tool_use")
+            .map(b => ({
+              type: "tool_result",
+              tool_use_id: b.id,
+              content: b.type === "tool_use"
+                ? (Array.isArray(b.content) ? b.content : [{ type: "text", text: JSON.stringify(b.content || "") }])
+                : [],
+            }));
+
+          messages = [...messages, { role: "user", content: toolResults }];
+        } else {
+          // Unexpected stop reason, extract text anyway
+          const textBlocks = assistantContent.filter(b => b.type === "text");
+          finalText = textBlocks.map(b => b.text).join("").trim();
+          break;
+        }
+      }
+
+      if (!finalText) throw new Error("Pas de réponse finale.");
+
+      const clean = finalText.replace(/```json|```/g, "").trim();
+      // Extract JSON object from the text
+      const jsonMatch = clean.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) throw new Error("Format JSON invalide.");
+      const parsed = JSON.parse(jsonMatch[0]);
+      parsed._queriesUsed = foundQueries;
+      setResult(parsed);
+    } catch (e) {
+      setResult({ error: `Erreur : ${e.message}. Réessayez.` });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const loadingMessages = [
+    "🔍 Recherche des données en ligne...",
+    "📊 Collecte des statistiques réelles...",
+    "🏆 Analyse des confrontations directes...",
+    "⚡ Génération de la prédiction IA...",
+  ];
+
+  return (
+    <div style={{
+      minHeight: "100vh",
+      background: "linear-gradient(135deg, #0a0e1a 0%, #0d1b2a 40%, #0a1628 70%, #060d16 100%)",
+      fontFamily: "'Georgia', 'Times New Roman', serif",
+      color: "#e8e0d0",
+      padding: "0",
+      position: "relative",
+      overflow: "hidden",
+    }}>
+      {/* Stadium lights effect */}
+      <div style={{ position: "fixed", top: "-200px", left: "-200px", width: "600px", height: "600px", background: "radial-gradient(circle, rgba(255,200,50,0.04) 0%, transparent 70%)", pointerEvents: "none" }} />
+      <div style={{ position: "fixed", top: "-200px", right: "-200px", width: "600px", height: "600px", background: "radial-gradient(circle, rgba(50,150,255,0.04) 0%, transparent 70%)", pointerEvents: "none" }} />
+
+      {/* Header */}
+      <header style={{
+        borderBottom: "1px solid rgba(255,200,50,0.15)",
+        padding: "28px 40px",
+        background: "rgba(0,0,0,0.3)",
+        backdropFilter: "blur(10px)",
+        display: "flex",
+        alignItems: "center",
+        gap: "18px",
+      }}>
+        <div style={{
+          width: "48px", height: "48px",
+          background: "linear-gradient(135deg, #f5c842, #e8a020)",
+          borderRadius: "50%",
+          display: "flex", alignItems: "center", justifyContent: "center",
+          fontSize: "22px", flexShrink: 0,
+          boxShadow: "0 0 20px rgba(245,200,66,0.3)",
+        }}>⚡</div>
+        <div>
+          <h1 style={{ margin: 0, fontSize: "26px", fontWeight: "normal", letterSpacing: "3px", textTransform: "uppercase", color: "#f5c842" }}>
+            Match Oracle
+          </h1>
+          <p style={{ margin: 0, fontSize: "12px", color: "rgba(232,224,208,0.5)", letterSpacing: "2px" }}>PRÉDICTION DE SCORE PAR INTELLIGENCE ARTIFICIELLE</p>
+        </div>
+        <div style={{ marginLeft: "auto", display: "flex", alignItems: "center", gap: "6px", padding: "6px 14px", background: "rgba(74,158,255,0.1)", border: "1px solid rgba(74,158,255,0.2)", borderRadius: "50px" }}>
+          <div style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#4a9eff", animation: "pulse 1.2s ease-in-out infinite alternate" }} />
+          <span style={{ fontSize: "11px", color: "#4a9eff", letterSpacing: "1px" }}>LIVE WEB</span>
+        </div>
+      </header>
+
+      <main style={{ maxWidth: "900px", margin: "0 auto", padding: "40px 24px" }}>
+
+        {/* Sport selector */}
+        <section style={{ marginBottom: "36px" }}>
+          <label style={{ fontSize: "11px", letterSpacing: "2px", color: "#f5c842", textTransform: "uppercase", display: "block", marginBottom: "14px" }}>
+            Sport
+          </label>
+          <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+            {SPORTS.map(s => (
+              <button key={s.id} onClick={() => setSport(s.id)} style={{
+                padding: "10px 20px",
+                background: sport === s.id ? "linear-gradient(135deg, #f5c842, #e8a020)" : "rgba(255,255,255,0.04)",
+                border: sport === s.id ? "none" : "1px solid rgba(255,255,255,0.1)",
+                borderRadius: "6px",
+                color: sport === s.id ? "#0a0e1a" : "#e8e0d0",
+                fontFamily: "inherit",
+                fontSize: "14px",
+                cursor: "pointer",
+                fontWeight: sport === s.id ? "bold" : "normal",
+                transition: "all 0.2s",
+                boxShadow: sport === s.id ? "0 0 16px rgba(245,200,66,0.3)" : "none",
+              }}>{s.label}</button>
+            ))}
+          </div>
+        </section>
+
+        {/* Teams */}
+        <section style={{ marginBottom: "28px" }}>
+          <div style={{
+            display: "grid",
+            gridTemplateColumns: "1fr auto 1fr",
+            gap: "16px",
+            alignItems: "center",
+          }}>
+            <div>
+              <label style={{ fontSize: "11px", letterSpacing: "2px", color: "#f5c842", textTransform: "uppercase", display: "block", marginBottom: "10px" }}>
+                Équipe / Joueur A
+              </label>
+              <select value={teamA} onChange={e => setTeamA(e.target.value)} style={selectStyle}>
+                <option value="">— Sélectionner —</option>
+                {currentSport.teams.map(t => <option key={t}>{t}</option>)}
+              </select>
+            </div>
+
+            <div style={{
+              fontSize: "28px", color: "#f5c842",
+              fontWeight: "bold", textAlign: "center",
+              textShadow: "0 0 20px rgba(245,200,66,0.5)",
+              marginTop: "24px",
+            }}>VS</div>
+
+            <div>
+              <label style={{ fontSize: "11px", letterSpacing: "2px", color: "#f5c842", textTransform: "uppercase", display: "block", marginBottom: "10px" }}>
+                Équipe / Joueur B
+              </label>
+              <select value={teamB} onChange={e => setTeamB(e.target.value)} style={selectStyle}>
+                <option value="">— Sélectionner —</option>
+                {currentSport.teams.filter(t => t !== teamA).map(t => <option key={t}>{t}</option>)}
+              </select>
+            </div>
+          </div>
+        </section>
+
+        {/* Details */}
+        <section style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "16px", marginBottom: "28px" }}>
+          <div>
+            <label style={labelStyle}>Compétition</label>
+            <select value={competition} onChange={e => setCompetition(e.target.value)} style={selectStyle}>
+              <option value="">— Optionnel —</option>
+              {COMPETITIONS[sport].map(c => <option key={c}>{c}</option>)}
+            </select>
+          </div>
+          <div>
+            <label style={labelStyle}>Lieu</label>
+            <select value={venue} onChange={e => setVenue(e.target.value)} style={selectStyle}>
+              <option value="">— Optionnel —</option>
+              {VENUES.map(v => <option key={v}>{v}</option>)}
+            </select>
+          </div>
+          <div>
+            <label style={labelStyle}>Date</label>
+            <input type="date" value={date} onChange={e => setDate(e.target.value)} style={{ ...selectStyle, colorScheme: "dark" }} />
+          </div>
+        </section>
+
+        {/* Notes */}
+        <section style={{ marginBottom: "32px" }}>
+          <label style={labelStyle}>Contexte / Notes supplémentaires</label>
+          <textarea value={notes} onChange={e => setNotes(e.target.value)}
+            placeholder="Ex: Blessures, forme récente, historique des confrontations, conditions météo..."
+            rows={3}
+            style={{
+              ...selectStyle,
+              resize: "vertical",
+              lineHeight: "1.6",
+            }} />
+        </section>
+
+        {/* CTA */}
+        <button
+          onClick={handlePredict}
+          disabled={!teamA || !teamB || teamA === teamB || loading}
+          style={{
+            width: "100%",
+            padding: "18px",
+            background: (!teamA || !teamB || teamA === teamB || loading)
+              ? "rgba(255,255,255,0.05)"
+              : "linear-gradient(135deg, #f5c842, #e8a020)",
+            border: "none",
+            borderRadius: "8px",
+            color: (!teamA || !teamB || teamA === teamB || loading) ? "rgba(255,255,255,0.3)" : "#0a0e1a",
+            fontSize: "14px",
+            letterSpacing: "3px",
+            textTransform: "uppercase",
+            fontFamily: "inherit",
+            fontWeight: "bold",
+            cursor: (!teamA || !teamB || teamA === teamB || loading) ? "not-allowed" : "pointer",
+            transition: "all 0.3s",
+            boxShadow: (!teamA || !teamB || teamA === teamB || loading) ? "none" : "0 0 30px rgba(245,200,66,0.3)",
+          }}>
+          {loading ? "Analyse en cours..." : "⚡ Lancer la prédiction"}
+        </button>
+
+        {/* Loading */}
+        {loading && (
+          <div style={{ marginTop: "40px", padding: "28px", background: "rgba(255,255,255,0.02)", border: "1px solid rgba(255,200,50,0.1)", borderRadius: "12px" }}>
+            <div style={{ display: "flex", justifyContent: "center", gap: "8px", marginBottom: "16px" }}>
+              {[0, 1, 2].map(i => (
+                <div key={i} style={{
+                  width: "10px", height: "10px",
+                  background: "#f5c842",
+                  borderRadius: "50%",
+                  animation: `pulse 0.8s ease-in-out ${i * 0.2}s infinite alternate`,
+                }} />
+              ))}
+            </div>
+            <p style={{ color: "#f5c842", letterSpacing: "1px", fontSize: "13px", textAlign: "center", margin: "0 0 20px" }}>
+              {loadingMessages[Math.min(step, loadingMessages.length - 1)]}
+            </p>
+            {searchedQueries.length > 0 && (
+              <div>
+                <p style={{ fontSize: "11px", letterSpacing: "2px", color: "rgba(245,200,66,0.5)", textTransform: "uppercase", margin: "0 0 10px" }}>
+                  Recherches effectuées
+                </p>
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  {searchedQueries.map((q, i) => (
+                    <div key={i} style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "13px", color: "rgba(232,224,208,0.65)" }}>
+                      <span style={{ color: "#4a9eff", fontSize: "10px" }}>●</span>
+                      <span style={{ fontStyle: "italic" }}>{q}</span>
+                      <span style={{ marginLeft: "auto", fontSize: "11px", color: "rgba(74,158,255,0.5)" }}>✓</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Result */}
+        {result && !result.error && (
+          <div style={{
+            marginTop: "48px",
+            opacity: animIn ? 1 : 0,
+            transform: animIn ? "translateY(0)" : "translateY(20px)",
+            transition: "all 0.6s cubic-bezier(0.16,1,0.3,1)",
+          }}>
+            {/* Score Card */}
+            <div style={{
+              background: "linear-gradient(135deg, rgba(245,200,66,0.08), rgba(232,160,32,0.04))",
+              border: "1px solid rgba(245,200,66,0.2)",
+              borderRadius: "16px",
+              padding: "40px",
+              textAlign: "center",
+              marginBottom: "24px",
+              position: "relative",
+              overflow: "hidden",
+            }}>
+              <div style={{
+                position: "absolute", top: 0, left: 0, right: 0, height: "3px",
+                background: "linear-gradient(90deg, transparent, #f5c842, transparent)",
+              }} />
+              <p style={{ margin: "0 0 8px", fontSize: "11px", letterSpacing: "3px", color: "rgba(245,200,66,0.6)", textTransform: "uppercase" }}>
+                Score prédit
+              </p>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "32px", margin: "20px 0" }}>
+                <div style={{ textAlign: "center" }}>
+                  <div style={{ fontSize: "13px", letterSpacing: "1px", color: "rgba(232,224,208,0.6)", marginBottom: "8px" }}>{teamA}</div>
+                  <div style={{ fontSize: "72px", fontWeight: "bold", color: "#f5c842", lineHeight: 1, textShadow: "0 0 30px rgba(245,200,66,0.4)" }}>
+                    {result.scoreA}
+                  </div>
+                </div>
+                <div style={{ fontSize: "28px", color: "rgba(232,224,208,0.3)", fontWeight: "bold" }}>—</div>
+                <div style={{ textAlign: "center" }}>
+                  <div style={{ fontSize: "13px", letterSpacing: "1px", color: "rgba(232,224,208,0.6)", marginBottom: "8px" }}>{teamB}</div>
+                  <div style={{ fontSize: "72px", fontWeight: "bold", color: "#f5c842", lineHeight: 1, textShadow: "0 0 30px rgba(245,200,66,0.4)" }}>
+                    {result.scoreB}
+                  </div>
+                </div>
+              </div>
+              <div style={{
+                display: "inline-block",
+                padding: "8px 24px",
+                background: "rgba(245,200,66,0.1)",
+                border: "1px solid rgba(245,200,66,0.3)",
+                borderRadius: "50px",
+                fontSize: "13px",
+                color: "#f5c842",
+                letterSpacing: "1px",
+              }}>
+                Vainqueur prédit : <strong>{result.winner}</strong>
+              </div>
+            </div>
+
+            {/* Probabilities + Confidence */}
+            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "16px", marginBottom: "16px" }}>
+              <div style={cardStyle}>
+                <p style={cardLabelStyle}>Probabilités</p>
+                <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                  {[
+                    { label: teamA, value: result.probabilities?.win_a, color: "#4a9eff" },
+                    { label: "Nul", value: result.probabilities?.draw, color: "#aaa" },
+                    { label: teamB, value: result.probabilities?.win_b, color: "#ff6b6b" },
+                  ].map(({ label, value, color }) => (
+                    <div key={label}>
+                      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "6px", fontSize: "13px" }}>
+                        <span>{label}</span>
+                        <span style={{ color }}>{value}%</span>
+                      </div>
+                      <div style={{ height: "6px", background: "rgba(255,255,255,0.06)", borderRadius: "3px", overflow: "hidden" }}>
+                        <div style={{
+                          height: "100%", width: animIn ? `${value}%` : "0%",
+                          background: color, borderRadius: "3px",
+                          transition: "width 1s cubic-bezier(0.16,1,0.3,1) 0.3s",
+                        }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div style={{ ...cardStyle, textAlign: "center", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center" }}>
+                <p style={{ ...cardLabelStyle, marginBottom: "12px" }}>Confiance IA</p>
+                <div style={{
+                  width: "80px", height: "80px",
+                  borderRadius: "50%",
+                  background: `conic-gradient(#f5c842 ${result.confidence * 3.6}deg, rgba(255,255,255,0.06) 0deg)`,
+                  display: "flex", alignItems: "center", justifyContent: "center",
+                  boxShadow: "0 0 20px rgba(245,200,66,0.2)",
+                }}>
+                  <div style={{
+                    width: "60px", height: "60px", borderRadius: "50%",
+                    background: "#0d1b2a",
+                    display: "flex", alignItems: "center", justifyContent: "center",
+                    fontSize: "20px", fontWeight: "bold", color: "#f5c842",
+                  }}>
+                    {result.confidence}%
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Analysis + MVP */}
+            <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr", gap: "16px", marginBottom: "16px" }}>
+              <div style={cardStyle}>
+                <p style={cardLabelStyle}>Analyse tactique</p>
+                <p style={{ margin: 0, fontSize: "14px", lineHeight: "1.7", color: "rgba(232,224,208,0.85)" }}>
+                  {result.analysis}
+                </p>
+              </div>
+              <div style={{ ...cardStyle, textAlign: "center" }}>
+                <p style={cardLabelStyle}>Élément clé</p>
+                <div style={{ fontSize: "32px", marginBottom: "8px" }}>🌟</div>
+                <p style={{ margin: 0, fontSize: "14px", color: "#f5c842", fontWeight: "bold" }}>{result.mvp}</p>
+              </div>
+            </div>
+
+            {/* Form + Key Factors */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px" }}>
+              <div style={cardStyle}>
+                <p style={cardLabelStyle}>Forme récente</p>
+                <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <div>
+                    <span style={{ fontSize: "11px", color: "#f5c842", letterSpacing: "1px" }}>{teamA}</span>
+                    <p style={{ margin: "4px 0 0", fontSize: "13px", color: "rgba(232,224,208,0.75)" }}>{result.form?.teamA}</p>
+                  </div>
+                  <div style={{ height: "1px", background: "rgba(255,255,255,0.06)" }} />
+                  <div>
+                    <span style={{ fontSize: "11px", color: "#f5c842", letterSpacing: "1px" }}>{teamB}</span>
+                    <p style={{ margin: "4px 0 0", fontSize: "13px", color: "rgba(232,224,208,0.75)" }}>{result.form?.teamB}</p>
+                  </div>
+                </div>
+              </div>
+              <div style={cardStyle}>
+                <p style={cardLabelStyle}>Facteurs décisifs</p>
+                <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "flex", flexDirection: "column", gap: "10px" }}>
+                  {result.keyFactors?.map((f, i) => (
+                    <li key={i} style={{ display: "flex", gap: "10px", fontSize: "13px", color: "rgba(232,224,208,0.85)" }}>
+                      <span style={{ color: "#f5c842", flexShrink: 0 }}>→</span>
+                      {f}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+
+            <p style={{ textAlign: "center", fontSize: "11px", color: "rgba(232,224,208,0.25)", marginTop: "24px", letterSpacing: "1px" }}>
+              ⚠ Prédiction générée par IA à titre indicatif uniquement. Ne constitue pas un conseil de pari.
+            </p>
+
+            {/* Queries used */}
+            {(result._queriesUsed?.length > 0 || result.sources?.length > 0) && (
+              <div style={{ marginTop: "16px", padding: "16px 20px", background: "rgba(74,158,255,0.04)", border: "1px solid rgba(74,158,255,0.1)", borderRadius: "10px" }}>
+                <p style={{ margin: "0 0 10px", fontSize: "11px", letterSpacing: "2px", color: "rgba(74,158,255,0.6)", textTransform: "uppercase" }}>
+                  🔍 Données recherchées en ligne
+                </p>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+                  {(result._queriesUsed || []).map((q, i) => (
+                    <span key={i} style={{
+                      padding: "4px 12px",
+                      background: "rgba(74,158,255,0.08)",
+                      border: "1px solid rgba(74,158,255,0.15)",
+                      borderRadius: "50px",
+                      fontSize: "12px",
+                      color: "rgba(74,158,255,0.8)",
+                    }}>{q}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {result?.error && (
+          <div style={{ marginTop: "32px", padding: "20px", background: "rgba(255,80,80,0.08)", border: "1px solid rgba(255,80,80,0.2)", borderRadius: "10px", textAlign: "center", color: "#ff8080" }}>
+            {result.error}
+          </div>
+        )}
+      </main>
+
+      <style>{`
+        @keyframes pulse {
+          from { transform: scale(0.7); opacity: 0.4; }
+          to { transform: scale(1); opacity: 1; }
+        }
+        option { background: #0d1b2a; }
+        select, textarea, input { outline: none; }
+        select:focus, textarea:focus, input:focus { border-color: rgba(245,200,66,0.4) !important; }
+      `}</style>
+    </div>
+  );
+}
+
+const selectStyle = {
+  width: "100%",
+  padding: "12px 16px",
+  background: "rgba(255,255,255,0.04)",
+  border: "1px solid rgba(255,255,255,0.1)",
+  borderRadius: "8px",
+  color: "#e8e0d0",
+  fontFamily: "'Georgia', serif",
+  fontSize: "14px",
+  boxSizing: "border-box",
+  transition: "border-color 0.2s",
+};
+
+const labelStyle = {
+  fontSize: "11px",
+  letterSpacing: "2px",
+  color: "#f5c842",
+  textTransform: "uppercase",
+  display: "block",
+  marginBottom: "10px",
+};
+
+const cardStyle = {
+  background: "rgba(255,255,255,0.03)",
+  border: "1px solid rgba(255,255,255,0.07)",
+  borderRadius: "12px",
+  padding: "24px",
+};
+
+const cardLabelStyle = {
+  margin: "0 0 16px",
+  fontSize: "11px",
+  letterSpacing: "2px",
+  color: "rgba(245,200,66,0.6)",
+  textTransform: "uppercase",
+};
